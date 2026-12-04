@@ -1,0 +1,291 @@
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Scanner;
+
+/**
+ * A simple console banking program with CIBC-style account types
+ * (Chequing and Savings). This is a learning/demo program: data lives in
+ * memory only and the rates and limits below are examples, not real CIBC terms.
+ */
+public class CibcBankApp {
+
+    // ---------------------------------------------------------------- Transaction
+    static class Transaction {
+        private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+        final LocalDateTime time = LocalDateTime.now();
+        final String type;
+        final BigDecimal amount;
+        final BigDecimal balanceAfter;
+
+        Transaction(String type, BigDecimal amount, BigDecimal balanceAfter) {
+            this.type = type;
+            this.amount = amount;
+            this.balanceAfter = balanceAfter;
+        }
+
+        @Override
+        public String toString() {
+            return String.format("%s  %-18s %12s  Balance: %12s",
+                    time.format(FMT), type, "$" + amount, "$" + balanceAfter);
+        }
+    }
+
+    // -------------------------------------------------------------------- Account
+    static abstract class Account {
+        private static int nextNumber = 1000001;
+
+        final String accountNumber;
+        final String ownerName;
+        protected BigDecimal balance = BigDecimal.ZERO.setScale(2);
+        protected final List<Transaction> history = new ArrayList<>();
+
+        Account(String ownerName) {
+            this.accountNumber = String.valueOf(nextNumber++);
+            this.ownerName = ownerName;
+        }
+
+        abstract String typeName();
+
+        /** The lowest balance this account is allowed to reach. */
+        abstract BigDecimal minimumAllowedBalance();
+
+        BigDecimal getBalance() {
+            return balance;
+        }
+
+        List<Transaction> getHistory() {
+            return history;
+        }
+
+        void deposit(BigDecimal amount) {
+            requirePositive(amount);
+            balance = balance.add(amount);
+            history.add(new Transaction("Deposit", amount, balance));
+        }
+
+        void withdraw(BigDecimal amount) {
+            requirePositive(amount);
+            if (balance.subtract(amount).compareTo(minimumAllowedBalance()) < 0) {
+                throw new IllegalStateException("Insufficient funds.");
+            }
+            balance = balance.subtract(amount);
+            history.add(new Transaction("Withdrawal", amount, balance));
+        }
+
+        /** Used by transfers so the history shows a transfer rather than a deposit/withdrawal. */
+        void transferOut(BigDecimal amount, String toAccount) {
+            requirePositive(amount);
+            if (balance.subtract(amount).compareTo(minimumAllowedBalance()) < 0) {
+                throw new IllegalStateException("Insufficient funds.");
+            }
+            balance = balance.subtract(amount);
+            history.add(new Transaction("Transfer to " + toAccount, amount, balance));
+        }
+
+        void transferIn(BigDecimal amount, String fromAccount) {
+            requirePositive(amount);
+            balance = balance.add(amount);
+            history.add(new Transaction("Transfer from " + fromAccount, amount, balance));
+        }
+
+        private static void requirePositive(BigDecimal amount) {
+            if (amount.signum() <= 0) {
+                throw new IllegalArgumentException("Amount must be greater than zero.");
+            }
+        }
+
+        @Override
+        public String toString() {
+            return String.format("%-9s #%s  %-20s Balance: $%s",
+                    typeName(), accountNumber, ownerName, balance);
+        }
+    }
+
+    // ------------------------------------------------------------ ChequingAccount
+    static class ChequingAccount extends Account {
+        private final BigDecimal overdraftLimit;
+
+        ChequingAccount(String ownerName, BigDecimal overdraftLimit) {
+            super(ownerName);
+            this.overdraftLimit = overdraftLimit;
+        }
+
+        @Override
+        String typeName() {
+            return "Chequing";
+        }
+
+        @Override
+        BigDecimal minimumAllowedBalance() {
+            return overdraftLimit.negate();
+        }
+    }
+
+    // ------------------------------------------------------------- SavingsAccount
+    static class SavingsAccount extends Account {
+        private final BigDecimal annualRate; // e.g. 0.0200 = 2.00%
+
+        SavingsAccount(String ownerName, BigDecimal annualRate) {
+            super(ownerName);
+            this.annualRate = annualRate;
+        }
+
+        @Override
+        String typeName() {
+            return "Savings";
+        }
+
+        @Override
+        BigDecimal minimumAllowedBalance() {
+            return BigDecimal.ZERO;
+        }
+
+        /** Adds one month of interest (annual rate / 12) to the balance. */
+        BigDecimal applyMonthlyInterest() {
+            BigDecimal interest = balance
+                    .multiply(annualRate)
+                    .divide(BigDecimal.valueOf(12), 2, RoundingMode.HALF_UP);
+            if (interest.signum() > 0) {
+                balance = balance.add(interest);
+                history.add(new Transaction("Interest", interest, balance));
+            }
+            return interest;
+        }
+    }
+
+    // ------------------------------------------------------------------------ Bank
+    static class Bank {
+        private final Map<String, Account> accounts = new LinkedHashMap<>();
+
+        Account open(Account account) {
+            accounts.put(account.accountNumber, account);
+            return account;
+        }
+
+        Account find(String number) {
+            Account a = accounts.get(number);
+            if (a == null) {
+                throw new IllegalArgumentException("No account with number " + number);
+            }
+            return a;
+        }
+
+        Iterable<Account> all() {
+            return accounts.values();
+        }
+
+        void transfer(String fromNumber, String toNumber, BigDecimal amount) {
+            if (fromNumber.equals(toNumber)) {
+                throw new IllegalArgumentException("Cannot transfer to the same account.");
+            }
+            Account from = find(fromNumber);
+            Account to = find(toNumber);
+            from.transferOut(amount, to.accountNumber); // throws if funds are insufficient
+            to.transferIn(amount, from.accountNumber);
+        }
+    }
+
+    // ------------------------------------------------------------------- Console UI
+    private static final Scanner IN = new Scanner(System.in);
+
+    public static void main(String[] args) {
+        Bank bank = new Bank();
+        System.out.println("=== Bank Account Manager (CIBC-style demo) ===");
+
+        boolean running = true;
+        while (running) {
+            System.out.println("\n1) Open chequing account");
+            System.out.println("2) Open savings account");
+            System.out.println("3) Deposit");
+            System.out.println("4) Withdraw");
+            System.out.println("5) Transfer");
+            System.out.println("6) View balance");
+            System.out.println("7) Transaction history");
+            System.out.println("8) Apply monthly interest (savings)");
+            System.out.println("9) List all accounts");
+            System.out.println("0) Exit");
+            System.out.print("Choose: ");
+
+            String choice = IN.nextLine().trim();
+            try {
+                switch (choice) {
+                    case "1": openChequing(bank); break;
+                    case "2": openSavings(bank); break;
+                    case "3": bank.find(ask("Account number: ")).deposit(askAmount("Amount: $"));
+                              System.out.println("Deposit complete."); break;
+                    case "4": bank.find(ask("Account number: ")).withdraw(askAmount("Amount: $"));
+                              System.out.println("Withdrawal complete."); break;
+                    case "5": bank.transfer(ask("From account: "), ask("To account: "), askAmount("Amount: $"));
+                              System.out.println("Transfer complete."); break;
+                    case "6": System.out.println(bank.find(ask("Account number: "))); break;
+                    case "7": showHistory(bank.find(ask("Account number: "))); break;
+                    case "8": applyInterest(bank.find(ask("Account number: "))); break;
+                    case "9": listAccounts(bank); break;
+                    case "0": running = false; break;
+                    default:  System.out.println("Invalid choice.");
+                }
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                System.out.println("Error: " + e.getMessage());
+            }
+        }
+        System.out.println("Goodbye.");
+    }
+
+    private static void openChequing(Bank bank) {
+        String name = ask("Account holder name: ");
+        Account a = bank.open(new ChequingAccount(name, new BigDecimal("0.00")));
+        System.out.println("Opened chequing account #" + a.accountNumber);
+    }
+
+    private static void openSavings(Bank bank) {
+        String name = ask("Account holder name: ");
+        Account a = bank.open(new SavingsAccount(name, new BigDecimal("0.0200")));
+        System.out.println("Opened savings account #" + a.accountNumber + " (2.00% example rate)");
+    }
+
+    private static void applyInterest(Account a) {
+        if (!(a instanceof SavingsAccount)) {
+            throw new IllegalArgumentException("Interest only applies to savings accounts.");
+        }
+        BigDecimal interest = ((SavingsAccount) a).applyMonthlyInterest();
+        System.out.println("Interest added: $" + interest);
+    }
+
+    private static void showHistory(Account a) {
+        if (a.getHistory().isEmpty()) {
+            System.out.println("No transactions yet.");
+            return;
+        }
+        a.getHistory().forEach(System.out::println);
+    }
+
+    private static void listAccounts(Bank bank) {
+        boolean any = false;
+        for (Account a : bank.all()) {
+            System.out.println(a);
+            any = true;
+        }
+        if (!any) System.out.println("No accounts yet.");
+    }
+
+    private static String ask(String prompt) {
+        System.out.print(prompt);
+        String s = IN.nextLine().trim();
+        if (s.isEmpty()) throw new IllegalArgumentException("Input cannot be empty.");
+        return s;
+    }
+
+    private static BigDecimal askAmount(String prompt) {
+        try {
+            return new BigDecimal(ask(prompt)).setScale(2, RoundingMode.HALF_UP);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Please enter a valid number.");
+        }
+    }
+}
